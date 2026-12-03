@@ -13,7 +13,7 @@ This convention defines a special `wasm:js/callbacks` namespace. A component can
 
 Callbacks and callback impls must both have constructors. Each callback impl must additionally have a method named `call`, which can have any signature. For each callback/impl pair, the constructors' parameters must precisely agree in names and types (because params will be forwarded from host to guest), but otherwise they can be anything. (Well, almost anything—see note below.)
 
-To create a callback, the guest calls an imported callback constructor, e.g. `[construct]event-listener`. This constructor on the host then calls the _exported_ constructor of the same name on the guest, constructing the callback impl. The host then wraps the callback impl's `call` method in the callback and returns it to the guest. (On the web this will create a JS function; see "Browser implementation" below.)
+To create a callback, the guest calls an imported callback constructor, e.g. `[construct]event-listener`. This constructor on the host then calls the _exported_ constructor of the same name on the guest, constructing the callback impl. The host then wraps the callback impl's `call` method in the callback and returns it to the guest. (On the web this will create a JS function; see "JS integration" below.)
 
 Here is a complete example of this pattern. This component imports the web APIs `addEventListener` and `requestAnimationFrame`, and requests appropriate callbacks for each by importing `event-listener` and `frame-request-callback` types from `wasm:js/callback`. It also imports an unrelated `something-custom` callback to demonstrate that there is nothing special about the callback names. It then implements and exports all three corresponding callback impl resource types, which again have the same name as the callback imports. All three types have different constructor and call signatures.
 
@@ -96,15 +96,74 @@ Also note that the actual callback signature can be literally anything—in this
 > In light of such constraints, for simplicity, the only types that may appear as callback constructor parameters are primitives which flatten to a single value: `bool`, `s8`, `s16`, `s32`, `s64`, `u8`, `u16`, `u32`, `u64`, and `char`. There may be up to [`MAX_FLAT_PARAMS`](CanonicalABI.md#flattening) parameters in a callback constructor (although again the common case is expected to be just one).
 
 
-## Browser implementation
-
-TODO (JS function stuff etc.)
-
-
 ## Performance characteristics
 
-Although it cannot be statically known that callback functions will have the correct signature, a sufficiently advanced host (i.e. browser) should still have enough information to make the actual callback fast. When the callback is registered, e.g. in the actual call to `addEventListener`, the host can inspect the signature of the callback and generate a specialized fast path. This fast path can then be taken when the callback is actually invoked.
+Although it cannot be statically known that callback functions will have the correct signature, a sufficiently advanced host (i.e. a browser) should still have enough information to make the actual callback fast. When the callback is registered, e.g. in the actual call to `addEventListener`, the host can inspect the signature of the callback and generate a specialized fast path. This fast path can then be taken when the callback is actually invoked.
 
 It is expected that callback functions will be called much more frequently than the functions that register them. For example, when the user runs `addEventListener("mousemove", () => ...)`, the callback may well be run many thousands of times while `addEventListener` is run only once. Therefore we hope performance will be acceptable as long as the callback registration is reasonable and the callback itself is fast.
 
 In the future, a proper callback type with function signature validation could close this gap and make `addEventListener` itself fast.
+
+
+## JS integration
+
+In JS, a *component callback* is a JS function with the following slots:
+1. [[CallbackImpl]] - the guest resource object with a `call` method.
+1. [[CallbackFunc]] - the JS version of the `call` method, captured at construction time.
+
+A component callback holds a strong reference to its guest implementation via [[CallbackImpl]]. The impl's destructor will run via the impl's FinalizationRegistry when the component callback function is collected.
+
+To `create a callback` given a guest resource object |impl|:
+1. Let |callback| be a built-in function object with [[CallbackImpl]] and [[CallbackFunc]] slots whose behavior, given JS arguments |args|, performs:
+    1. Return ? `Call`(|callback|.[[CallbackFunc]], |args|).
+1. Set |callback|.[[CallbackImpl]] to |impl|.
+1. Set |callback|.[[CallbackFunc]] to ! `Get`(|impl|, "call").
+1. Return |callback|.
+
+A *callback constructor* is a JS function with with the following slot:
+1. [[CallbackImplClass]] - the constructor for the guest's corresponding impl resource type. May be empty during instantiation (e.g. while running a core start function).
+
+To `create a callback constructor`:
+1. Let |constructor| be a built-in function object with a [[CallbackImplClass]] slot.
+1. Set |constructor|'s [[CallbackImplClass]] slot to **empty**.
+1. Set |constructor|'s [[Call]] behaviour to throw a `TypeError`.
+1. Set |constructor|'s [[Construct]] behavior, given JS arguments |args|, to perform:
+    1. If |constructor|.[[CallbackImplClass]] is **empty**:
+        1. Throw a RuntimeError.
+    1. Let |impl| be the guest resource object ? `Construct`(|constructor|.[[CallbackImplClass]], |args|).
+    1. Return `create a callback` given |impl|.
+
+A JavaScript host need not have a pre-made component instance to supply for a `wasm:js/callbacks` import; indeed it cannot, as the names of the callbacks are supplied by the guest. Instead, imports from the `wasm:js/callbacks` instance work like so during the `read the instance import` step:
+
+1. If the guest imports any resource type with name |name|:
+    1. Let |constructorName| be the string-concatenation of "[constructor]" and |name|.
+    1. Let |callName| be the string-concatenation of "[method]", |name|, and ".call".
+    1. If the guest does not export a resource type with name |name|:
+        1. Throw a TypeError.
+    1. If the guest does not export a function with name |constructorName|:
+        1. Throw a TypeError.
+    1. If the guest does not export a function with name |callName|:
+        1. Throw a TypeError.
+    1. Let |constructor| be `create a callback constructor`.
+    1. Let |r| be a new *host resource type* with constructor |constructor| and no destructor.
+    1. Return |r| to the guest.
+1. If the guest imports any constructor with name |name| and signature |hostSignature|:
+    1. Let |r| be the constructor's host resource type (which exists due to validation).
+    1. If |hostSignature| has invalid parameters (per the note above):
+        1. Throw a TypeError.
+    1. Let |guestConstructor| be the guest's exported constructor of name |name|, and let |guestSignature| be its signature.
+    1. If the parameters of |hostSignature| and |guestSignature| are not identical:
+        1. Throw a TypeError.
+    1. Return |r|'s [[ConstructorObject]].
+
+Then later in `instantiate a component`, after `create the exports object`:
+
+1. For each host resource type |r| that was imported from `wasm:js/callbacks`:
+    1. Let |callbackConstructor| be |r|.[[ConstructorObject]].
+    1. Let |exportsObject| be the guest's exports object.
+    1. Let |implClass| be the *guest resource class* in |exportsObject| corresponding to |r|.
+    1. Set |callbackConstructor|'s [[CallbackImplClass]] slot to |implClass|.
+
+TODO: Full reference in JS-Reference.md
+TODO: Don't get |call| from the prototype, probably get the underlying component function directly somehow
+TODO: What thisValue do we have for the guest callback function? Does it matter if we go straight to the component function?
