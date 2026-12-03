@@ -13,6 +13,8 @@ This convention defines a special `wasm:js/callbacks` namespace. A component can
 
 Callbacks and callback impls must both have constructors. Each callback impl must additionally have a method named `call`, which can have any signature. For each callback/impl pair, the constructors' parameters must precisely agree in names and types (because params will be forwarded from host to guest), but otherwise they can be anything. (Well, almost anything—see note below.)
 
+To create a callback, the guest calls the imported callback constructor, e.g. `[construct]event-listener`. This constructor on the host then calls the _exported_ constructor of the same name on the guest, constructing the callback impl. The host then wraps the callback impl's `call` method in the callback and returns it to the guest. (On the web this will create a JS function; see "Browser implementation" below.)
+
 Here is a complete example of this pattern. This component imports the web APIs `addEventListener` and `requestAnimationFrame`, and requests appropriate callbacks for each by importing `event-listener` and `frame-request-callback` types from `wasm:js/callback`. It also imports an unrelated `something-custom` callback to demonstrate that there is nothing special about the callback names. It then implements and exports all three corresponding callback impl resource types, which again have the same name as the callback imports.
 
 ```wasm
