@@ -1,4 +1,8 @@
-# WebAssembly Component Callbacks Reference (Web Preview 2)
+# Web Preview 2 conventions
+
+The "web preview 2" of the component model requires additional conventions that are too experimental to be part of the main component model spec for now. This document contains informal specifications of these conventions while they are iterated on.
+
+## Callbacks
 
 Callbacks are required for ergonomic bindings to many web APIs, e.g. `addEventListener` or `requestAnimationFrame`. The component model today lacks a true callback type. This document describes a convention for implementing callbacks on top of existing component model features, which can be used for web bindings in the interim before callbacks are supported natively.
 
@@ -7,7 +11,7 @@ In short, under this convention, callback functions are represented as resource 
 This import-calls-an-export behavior is an example of ["donut wrapping"](Explainer.md#virtualization-and-donut-wrapping) and can be represented entirely under existing component model semantics.
 
 
-## The `wasm:js/callbacks` namespace
+### The `wasm:js/callbacks` namespace
 
 This convention defines a special `wasm:js/callbacks` namespace. A component can import resource types from `wasm:js/callbacks` using any names it chooses; each resource type is called a *callback*. For each imported callback, the guest must define its own resource type with a corresponding name, called a *callback impl*.
 
@@ -96,7 +100,7 @@ Also note that the actual callback signature can be literally anything—in this
 > In light of such constraints, for simplicity, the only types that may appear as callback constructor parameters are primitives which flatten to a single value: `bool`, `s8`, `s16`, `s32`, `s64`, `u8`, `u16`, `u32`, `u64`, and `char`. There may be up to [`MAX_FLAT_PARAMS`](CanonicalABI.md#flattening) parameters in a callback constructor (although again the common case is expected to be just one).
 
 
-## Performance characteristics
+### Performance characteristics
 
 Although it cannot be statically known that callback functions will have the correct signature, a sufficiently advanced host (i.e. a browser) should still have enough information to make the actual callback fast. When the callback is registered, e.g. in the actual call to `addEventListener`, the host can inspect the signature of the callback and generate a specialized fast path. This fast path can then be taken when the callback is actually invoked.
 
@@ -105,7 +109,7 @@ It is expected that callback functions will be called much more frequently than 
 In the future, a proper callback type with function signature validation could close this gap and make `addEventListener` itself fast.
 
 
-## JS integration
+### JS integration
 
 In JS, a *component callback* is a JS function with the following slots:
 1. [[CallbackImpl]] - the guest resource object with a `call` method.
