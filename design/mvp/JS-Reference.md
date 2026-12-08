@@ -193,13 +193,89 @@ Every `plainname` matches exactly one of the four patterns below, and no `interf
 The JS name of an import or export declaration is then:
 
 `JSName`(|decl|):
-1. If |decl| has an `external-id` attribute that is the Unicode string |id|:
-    1. Return |id|.
 1. If |decl|.Name is an `interfacename`:
     1. Return |decl|.Name.
 1. If |decl| is a type declaration:
     1. Return `PascalCase`(`LabelOf`(|decl|.Name)).
 1. Return `CamelCase`(`LabelOf`(|decl|.Name)).
+
+`JSName` depends only on the declaration's name. A declaration's [`external-id`](Text.md#import-and-export-definitions) is interpreted separately, as described below.
+
+### External IDs
+
+`external-id` attributes can be used to modify how imports are looked up (when not explicitly provided) and how exports are named:
+
+- **Top-level imports:** If imports are not explicitly provided, an *absolute* external-id of the form `wasm:js/global/...` can be used to look up an import from `globalThis` (if the [`js/global` builtin](#builtin-imports) is enabled).
+- **Items of imported instances (at any depth):** A *relative* external-id of any length (e.g. `foo/bar`) can be used to modify the path by which the item is looked up. This applies to all instances imported from the JS host (including nested ones).
+- **Exports (at any depth):** A *relative* external-id with a single segment (e.g. `foo`) can be used to modify the name of the item in its exports object.
+
+`external-id` attributes do not have any effect on component validation and are ignored except in the specific circumstances described above. They simply provide a way for a component to override the default JS host behaviors.
+
+An `external-id` |id| is *absolute* if it begins with a URL [scheme](https://url.spec.whatwg.org/#url-scheme-string) followed by ":", i.e. if it matches `^[A-Za-z][A-Za-z0-9+.-]*:`. Otherwise it is *relative*. Only absolute IDs starting with `wasm:js/global` are supported.
+
+To `parse an external-id` given a String |id|:
+1. If |id| is absolute:
+    1. If |id| is "wasm:js/global":
+        1. Return Record { [[Kind]]: "absolute", [[Path]]: « » }.
+    1. If |id| does not start with "wasm:js/global/":
+        1. Return **invalid**.
+    1. Let |rawPath| be the portion of |id| after "wasm:js/global/".
+    1. Let |kind| be "absolute".
+1. Else:
+    1. Let |rawPath| be |id|.
+    1. Let |kind| be "relative".
+1. Let |path| be a new empty List.
+1. For each |segment| of the result of splitting |rawPath| on "/":
+    1. Let |key| be `decode an external-id segment` given |segment|.
+    1. If |key| is **invalid**:
+        1. Return **invalid**.
+    1. Append |key| to |path|.
+1. Return Record { [[Kind]]: |kind|, [[Path]]: |path| }.
+
+To `decode an external-id segment` given a String |segment|:
+1. If |segment| is the empty String:
+    1. Return **invalid**.
+1. If |segment| contains U+0023 (#):
+    1. Return **invalid**.
+1. If |segment| has length at least 2 and both starts and ends with U+0025 (%):
+    1. If |segment| is the string-concatenation of "%Symbol.", |name| and "%", where |name| is the name of a well-known symbol in ECMA-262's [Well-known Symbols](https://tc39.es/ecma262/#sec-well-known-symbols) table:
+        1. Return that well-known symbol.
+    1. Return **invalid**.
+1. Let |bytes| be the [percent-decoding](https://url.spec.whatwg.org/#string-percent-decode) of |segment|.
+1. Return the result of running [UTF-8 decode without BOM](https://encoding.spec.whatwg.org/#utf-8-decode-without-bom) on |bytes|.
+
+Hashtags are reserved for future use. Segments that begin and end with "%" are handled as Symbol lookups or are otherwise reserved.
+
+To `validate an external-id` given a declaration |decl| and |position|, which is one of "top-level import", "instance import" or "export":
+1. Assert: |decl| has an `external-id` attribute that is the Unicode string |id|.
+1. Let |parsed| be `parse an external-id` given |id|.
+1. If |parsed| is **invalid**:
+    1. Throw a `WebAssembly.LinkError`.
+1. If |position| is "top-level import" and |parsed|.[[Kind]] is not "absolute":
+    1. Throw a `WebAssembly.LinkError`.
+1. If |position| is "instance import" or "export", and |parsed|.[[Kind]] is not "relative":
+    1. Throw a `WebAssembly.LinkError`.
+1. If |position| is "export":
+    1. If |parsed|.[[Path]] does not have exactly one element:
+        1. Throw a `WebAssembly.LinkError`.
+    1. If |decl| is a type declaration and |parsed|.[[Path]][0] is a Symbol:
+        1. Throw a `WebAssembly.LinkError`.
+1. Return |parsed|.
+
+The key of an export declaration is:
+
+`ExportKey`(|decl|):
+1. If |decl| has an `external-id` attribute:
+    1. Let |parsed| be ? `validate an external-id` given |decl| and "export".
+    1. Return |parsed|.[[Path]][0].
+1. Return `JSName`(|decl|).
+
+`KeyToFunctionName`(|key|), where |key| is a property key:
+1. If |key| is a Symbol:
+    1. Return the string-concatenation of "[", |key|.[[Description]] and "]".
+1. Return |key|.
+
+This mirrors [`SetFunctionName`](https://tc39.es/ecma262/#sec-setfunctionname), so a method keyed by `%Symbol.iterator%` is named "[Symbol.iterator]".
 
 ## Types and values
 
@@ -633,7 +709,8 @@ To `create a guest resource class` given an instance record |instance|, a list o
     1. Assert: there is only one by validation rules.
     1. Set |constructor|.[[ConstructorFunc]] to |c|.Func.
 1. For each |e| of |members| matching *Member*, in declaration order:
-    1. If `JSName`(|e|) is in `reserved class members`:
+    1. Let |key| be ? `ExportKey`(|e|).
+    1. If |key| is in `reserved class members`:
         1. Continue.
     1. If |e|.Name's `scope` capture is "method":
         1. Let |target| be |prototype|.
@@ -643,10 +720,10 @@ To `create a guest resource class` given an instance record |instance|, a list o
         1. Let |target| be |constructor|.
         1. Let |takesSelf| be **false**.
     1. If |e|.Name has an `accessor` capture:
-        1. Perform `define an accessor for a component function` given |instance|, |target|, |e| and **false**.
+        1. Perform ? `define an accessor for a component function` given |instance|, |target|, |e| and **false**.
     1. Else:
-        1. Let |func| be `create a JS function for a component function` given |instance|, |e|.Func, `JSName`(|e|) and |takesSelf|.
-        1. Perform `DefinePropertyOrThrow`(|target|, `JSName`(|e|), PropertyDescriptor { [[Value]]: |func|, [[Writable]]: **true**, [[Enumerable]]: **false**, [[Configurable]]: **true** }).
+        1. Let |func| be `create a JS function for a component function` given |instance|, |e|.Func, `KeyToFunctionName`(|key|) and |takesSelf|.
+        1. Perform `DefinePropertyOrThrow`(|target|, |key|, PropertyDescriptor { [[Value]]: |func|, [[Writable]]: **true**, [[Enumerable]]: **false**, [[Configurable]]: **true** }).
 1. Return |constructor|.
 
 The following names are `reserved class members`:
@@ -761,7 +838,7 @@ To `instantiate a component` given |component|, a list of component definitions 
 1. If instantiation traps:
     1. Throw a `WebAssembly.RuntimeError`.
 1. Let |instance| be a new [instance record](#instance-records) { [[Store]]: |store|, [[ComponentInstance]]: |componentInstance|, [[HostResourceTypes]]: |hostResourceTypes|, [[GuestResourceClasses]]: a new empty map }.
-1. Perform `create guest resource classes` given |instance| and |componentInstance|.Exports.
+1. Perform ? `create guest resource classes` given |instance| and |componentInstance|.Exports.
 1. Let |exportsObject| be ? `create the exports object` given |instance| and |componentInstance|.Exports.
 1. Return a Record { [[Instance]]: |instance|, [[Exports]]: |exportsObject| }.
 
@@ -785,10 +862,11 @@ To `read the imports object` given |component|, |importsObject|, and |enabledBui
 1. Let |hostResourceTypes| be an empty map from [abstract type key](#abstract-and-transparent-types) to [host resource type record](#host-resource-types-and-values).
 1. If |component| has no imports:
     1. Return an empty list and |hostResourceTypes|.
-1. Let |imports| be ? `read a scope of imports` given |component|.Imports, |importsObject|, |enabledBuiltins|, and |hostResourceTypes|.
+1. Let |imports| be ? `read a scope of imports` given |component|.Imports, |importsObject|, "top-level import", |enabledBuiltins|, and |hostResourceTypes|.
 1. Return |imports| and |hostResourceTypes|.
 
-To `read a scope of imports` given a list of import declarations |importDecls|, |importsObject|, |enabledBuiltins|, and |hostResourceTypes|:
+To `read a scope of imports` given a list of import declarations |importDecls|, |importsObject|, |position|, |enabledBuiltins|, and |hostResourceTypes|, where |position| is either "top-level import" or "instance import":
+1. Let |externalIdLinking| be **true** if |position| is "top-level import" and |importsObject| is **undefined** or **null**, and **false** otherwise.
 1. Let |definitions| be a new empty list.
 1. For each |importDecl| of |importDecls|, in declaration order:
     1. If |importDecl|.Sort is **type**:
@@ -799,42 +877,64 @@ To `read a scope of imports` given a list of import declarations |importDecls|, 
         1. If |hostResourceTypes|[|abstractTypeKey|] exists:
             1. Append |hostResourceTypes|[|abstractTypeKey|].[[ComponentResourceType]] to |definitions|.
             1. Continue.
-    1. Let |name| be `JSName`(|importDecl|).
-    1. Let |builtin| be ? `resolve a builtin specifier` given |name| and |enabledBuiltins|.
-    1. If |builtin| is not **empty**:
-        1. Let |importValue| be |builtin|.
-    1. Else:
-        1. If |importDecl|.Sort is **func** and |importDecl|.Name matches *Constructor* or *Member*:
+    1. Let |importValue| be **empty**.
+    1. Let |path| be « `JSName`(|importDecl|) ».
+    1. Let |usesId| be **false**.
+    1. If |importDecl| has an `external-id` attribute, and either |position| is "instance import" or |externalIdLinking| is **true**:
+        1. Let |parsed| be ? `validate an external-id` given |importDecl| and |position|.
+        1. If |parsed|.[[Kind]] is "absolute":
+            1. If |enabledBuiltins| does not contain "js/global":
+                1. Throw a `WebAssembly.LinkError`.
+            1. Set |importValue| to ? `look up an import path` given the component realm's `globalThis`, |parsed|.[[Path]] and |importDecl|.
+        1. Else:
+            1. Set |path| to |parsed|.[[Path]].
+            1. Set |usesId| to **true**.
+    1. Else if |position| is "top-level import":
+        1. Let |builtin| be ? `resolve a builtin specifier` given |importDecl| and |enabledBuiltins|.
+        1. If |builtin| is not **empty**:
+            1. Set |importValue| to |builtin|.
+    1. If |importValue| is **empty**:
+        1. If |importDecl|.Sort is **func** and |importDecl|.Name matches *Member*:
             1. Let |abstractTypeKey| be the *abstract type key* of the type import named by the `resource` capture.
             1. Assert: |hostResourceTypes|[|abstractTypeKey|] exists. (Validation requires that declaration to precede this one in the same scope)
             1. Let |constructorFunction| be |hostResourceTypes|[|abstractTypeKey|].[[ConstructorObject]].
-            1. If |importDecl|.Name matches *Constructor*:
-                1. Let |importValue| be |constructorFunction|.
+            1. If the `scope` capture is "static":
+                1. Let |lookupTarget| be |constructorFunction|.
             1. Else:
-                1. If the `scope` capture is "static":
-                    1. Let |lookupTarget| be |constructorFunction|.
-                1. Else:
-                    1. Let |lookupTarget| be ? `Get`(|constructorFunction|, "prototype").
-                    1. If `Type`(|lookupTarget|) is not Object:
-                        1. Throw a `WebAssembly.LinkError`.
-
-                1. If |importDecl|.Name has an `accessor` capture:
-                    1. Let |importValue| be ? `find an accessor` given |lookupTarget|, |name| and the `accessor` capture.
-                1. Else:
-                    1. Let |importValue| be ? `Get`(|lookupTarget|, |name|).
+                1. Let |lookupTarget| be ? `Get`(|constructorFunction|, "prototype").
+                1. If `Type`(|lookupTarget|) is not Object:
+                    1. Throw a `WebAssembly.LinkError`.
+            1. Set |importValue| to ? `look up an import path` given |lookupTarget|, |path| and |importDecl|.
+        1. Else if |importDecl|.Sort is **func**, |importDecl|.Name matches *Constructor*, and |usesId| is **false**:
+            1. Let |abstractTypeKey| be the *abstract type key* of the type import named by the `resource` capture.
+            1. Assert: |hostResourceTypes|[|abstractTypeKey|] exists. (Validation requires that declaration to precede this one in the same scope)
+            1. Set |importValue| to |hostResourceTypes|[|abstractTypeKey|].[[ConstructorObject]].
         1. Else:
             1. If `Type`(|importsObject|) is not Object:
                 1. Throw a `TypeError`.
-
-            1. If |importDecl|.Sort is **func** and |importDecl|.Name matches *Property*:
-                1. Let |importValue| be ? `find an accessor` given |importsObject|, |name| and the `accessor` capture.
-            1. Else:
-                1. Let |importValue| be ? `Get`(|importsObject|, |name|).
+            1. Set |importValue| to ? `look up an import path` given |importsObject|, |path| and |importDecl|.
     1. Let |resolved| be ? `read an import` given |importDecl|, |importValue| and |hostResourceTypes|.
     1. Append |resolved| to |definitions|.
 1. Return |definitions|.
 
+To `look up an import path` given a JS value |base|, a List of property keys |path| and an import declaration |importDecl|:
+1. If |path| is empty:
+    1. Return |base|.
+1. Let |object| be |base|.
+1. For each |key| of |path| other than the last:
+    1. If `Type`(|object|) is not Object:
+        1. Return **undefined**.
+    1. Set |object| to ? `Get`(|object|, |key|).
+1. If `Type`(|object|) is not Object:
+    1. Return **undefined**.
+1. Let |lastKey| be the last element of |path|.
+1. If |importDecl|.Sort is **func** and |importDecl|.Name has an `accessor` capture:
+    1. Return ? `find an accessor` given |object|, |lastKey| and the `accessor` capture.
+1. Return ? `Get`(|object|, |lastKey|).
+
 To `read an import` given |importDecl|, |importValue| and |hostResourceTypes|:
+1. If |importValue| is **undefined** and |importDecl|.Sort is not **value**:
+    1. Throw a `WebAssembly.LinkError`.
 1. Match |importDecl|.Sort:
     1. **core module**: return ? `read the core module import` given |importDecl|.ModuleType and |importValue|.
     1. **func**: return ? `read the function import` given |importDecl|.FuncType, |importValue|, |importDecl|.Name and |hostResourceTypes|.
@@ -860,7 +960,7 @@ To `read the component import` given |componentType| and |importValue|:
 To `read the instance import` given |instanceType|, |importValue| and |hostResourceTypes|:
 1. If `Type`(|importValue|) is not Object:
     1. Throw a `WebAssembly.LinkError`.
-1. Let |definitions| be ? `read a scope of imports` given |instanceType|.Exports, |importValue|, an empty set of enabled builtins, and |hostResourceTypes|.
+1. Let |definitions| be ? `read a scope of imports` given |instanceType|.Exports, |importValue|, "instance import", an empty set of enabled builtins, and |hostResourceTypes|.
 1. Return a component instance whose exports are |definitions|.
 
 To `read the type import` given |importDecl|, |importValue|, and |hostResourceTypes|:
@@ -977,53 +1077,46 @@ This spec defines one builtin specifier:
 |---|---|---|
 | `js/global` | `wasm:js/global`, `wasm:js/global/*` | [the global object](#the-global-object) |
 
-To `resolve a builtin specifier` given a String |specifier| and a set of Strings |enabledBuiltins|:
-1. If |specifier| does not start with "wasm:":
+To `resolve a builtin specifier` given an import declaration |importDecl| and a set of Strings |enabledBuiltins|:
+1. Let |specifier| be `JSName`(|importDecl|).
+1. If |specifier| is not "wasm:js/global" and does not start with "wasm:js/global/":
     1. Return **empty**.
-1. Let |name| be the portion of |specifier| after "wasm:".
-1. If |name| is "js/global" or starts with "js/global/":
-    1. If |enabledBuiltins| does not contain "js/global":
-        1. Return **empty**.
-    1. Return ? `resolve a js global builtin` with |name|.
-1. Return **empty**.
+1. If |enabledBuiltins| does not contain "js/global":
+    1. Return **empty**.
+1. Let |parsed| be `parse an external-id` given |specifier|.
+1. If |parsed| is **invalid**:
+    1. Return **empty**.
+1. Return ? `look up an import path` given the component realm's `globalThis`, |parsed|.[[Path]] and |importDecl|.
 
 #### The global object
 
 The normal [`read the imports object`](#read-the-imports-object) rules are designed so that JS classes can be imported by just providing the constructor object. `wasm:js/global/*` provides a fine-grained way to get access to globally exposed constructors and other functions. This reduces the amount of glue code needed in the common case.
 
-`wasm:js/global` resolves to the `globalThis` of the [component realm](#types-and-values), and nested paths resolve to a chain of property accessors off of the global (e.g. `wasm:js/global/console` is `globalThis.console`).
+When the `js/global` builtin is enabled, `wasm:js/global` resolves to the `globalThis` of the [component realm](#types-and-values), and nested paths resolve to a chain of property lookups off of the global (e.g. `wasm:js/global/console` is `globalThis.console`). The global object can be reached either by importing a top-level instance named `wasm:js/global` or by importing definitions with an `external-id` of the form `wasm:js/global/...`.
 
-To `resolve a js global builtin` with String |name|:
-1. Let |result| be the component realm's `globalThis`.
-1. If |name| is "js/global":
-    1. Return |result|.
-1. Assert: |name| starts with "js/global/".
-1. Let |remaining| be the portion of |name| after "js/global/".
-1. Let |projections| be the result of splitting |remaining| on "/".
-1. For each |projection| of |projections|:
-    1. Set |result| to ? `Get`(|result|, |projection|).
-1. Return |result|.
+Top-level imports are only looked up by `external-id` if imports are not explicitly provided, e.g. when there is no import object. This allows you to explicitly provide `undefined` for an import, which may be necessary for future optional imports.
 
 TODO: Handle whitespace?
-TODO: Within the wasm scheme we're parsing this similar to a general URL, but no using the [canonical algorithm](https://url.spec.whatwg.org/). We don't need the general algorithm and it's a nice dependency to avoid. But are there future compatibility or extensibility reasons we should use it?
 
 ### Create the exports object
 
 The `create the exports object` algorithm walks the component's exports and builds a fresh JS object whose properties are the exports.
 
-Exported resource types become [guest resource classes](#guest-resource-classes) named `JSName`(|export|), and function exports matching *Constructor* or *Member* are mapped onto the class `R` named by their `resource` capture, just as in `read the imports object`:
-- *Constructor*: the function becomes `R`'s constructor behaviour. Names are strongly-unique, so there can only be one.
-- *Member* with `scope` "method": the function becomes a method named `JSName`(|export|) on `R.prototype`.
-- *Member* with `scope` "static": the function becomes a static method named `JSName`(|export|) on `R`.
-- *Member* with an `accessor` capture: the "get" and "set" functions become the getter and setter of one accessor property named `JSName`(|export|), again on `R.prototype` or on `R`.
+Exported resource types become [guest resource classes](#guest-resource-classes) named `ExportKey`(|export|), and function exports matching *Constructor* or *Member* are mapped onto the class `R` named by their `resource` capture, just as in `read the imports object`:
+- *Constructor*: the function becomes `R`'s constructor behaviour. Names are strongly-unique, so there can only be one. The constructor has no key of its own, so any `external-id` on it is not consulted.
+- *Member* with `scope` "method": the function becomes a method keyed by `ExportKey`(|export|) on `R.prototype`.
+- *Member* with `scope` "static": the function becomes a static method keyed by `ExportKey`(|export|) on `R`.
+- *Member* with an `accessor` capture: the "get" and "set" functions become the getter and setter of one accessor property keyed by `ExportKey`(|export|), again on `R.prototype` or on `R`.
 
-A *Property* export becomes an accessor property on the exports object itself. All other exported component definitions are given JS definitions named `JSName`(|export|) on the exports object.
+A *Property* export becomes an accessor property on the exports object itself. All other exported component definitions are given JS definitions keyed by `ExportKey`(|export|) on the exports object.
+
+Exports are defined in declaration order, so when two exports have the same key (which can only happen via `external-id`), the later one replaces the earlier one.
 
 To `create guest resource classes` given an [instance record](#instance-records) |instance| and a list of export declarations |exportDecls|:
 1. Let |guestResourceClasses| be |instance|.[[GuestResourceClasses]].
 1. For each |export| of |exportDecls|, in declaration order:
     1. If |export|.Sort is **instance**:
-        1. Perform `create guest resource classes` given |instance| and the exports of the exported instance.
+        1. Perform ? `create guest resource classes` given |instance| and the exports of the exported instance.
         1. Continue.
     1. If |export|.Sort is not **type**, or |export| does not declare a resource type:
         1. Continue.
@@ -1033,7 +1126,7 @@ To `create guest resource classes` given an [instance record](#instance-records)
         1. Continue.
     1. Let |resourceType| be the component resource type |export| refers to.
     1. Let |arity| be the parameter count of the export of |exportDecls| whose name matches *Constructor* with a `resource` capture naming |export|, or 0 if there is none.
-    1. Let |class| be `create a guest resource class` given |instance|, |exportDecls|, |resourceType|, `JSName`(|export|) and |arity|.
+    1. Let |class| be ? `create a guest resource class` given |instance|, |exportDecls|, |resourceType|, ? `ExportKey`(|export|) and |arity|.
     1. Set |guestResourceClasses|[|abstractTypeKey|] to |class|.
 
 To `create the exports object` given an [instance record](#instance-records) |instance| and a list of export declarations |exportDecls|:
@@ -1041,12 +1134,12 @@ To `create the exports object` given an [instance record](#instance-records) |in
 1. For each |export| of |exportDecls|, in declaration order:
     1. If |export|.Name matches *Constructor*:
         1. Continue.
-    1. If |export|.Name matches *Member* and `JSName`(|export|) is not in `reserved class members`:
+    1. If |export|.Name matches *Member* and ? `ExportKey`(|export|) is not in `reserved class members`:
         1. Continue.
     1. If |export|.Name matches *Property*:
-        1. Perform `define an accessor for a component function` given |instance|, |exportsObject|, |export| and **true**.
+        1. Perform ? `define an accessor for a component function` given |instance|, |exportsObject|, |export| and **true**.
         1. Continue.
-    1. Let |key| be `JSName`(|export|).
+    1. Let |key| be ? `ExportKey`(|export|).
     1. Match |export|.Sort:
         1. **core module**:
             1. Let |value| be a new `Module` whose [[Module]] is |export|.Module.
@@ -1056,7 +1149,7 @@ To `create the exports object` given an [instance record](#instance-records) |in
             1. Let |abstractTypeKey| be the *abstract type key* of |export|.
             1. Let |value| be |instance|.[[GuestResourceClasses]][|abstractTypeKey|].
         1. **func**:
-            1. Let |value| be `create a JS function for a component function` given |instance|, |export|.Func, |key| and **false**.
+            1. Let |value| be `create a JS function for a component function` given |instance|, |export|.Func, `KeyToFunctionName`(|key|) and **false**.
         1. **value**:
             1. Let |value| be `run within a call` given |instance|.[[HostResourceTypes]], |instance|.[[GuestResourceClasses]], and a new Abstract Closure that performs the following steps when called:
                 1. Return `ToJSValue`(|export|.Value, |export|.Type).
@@ -1084,9 +1177,9 @@ To `create a JS function for a component function` given an [instance record](#i
         1. Return `ToJSValue`(|componentResult|, |okType|).
 
 To `define an accessor for a component function` given an [instance record](#instance-records) |instance|, an object |target|, a function export |export| and a Boolean |enumerable|:
-1. Let |key| be `JSName`(|export|).
+1. Let |key| be ? `ExportKey`(|export|).
 1. Let |accessor| be the `accessor` capture of |export|.Name.
-1. Let |name| be the string-concatenation of |accessor|, " " and |key|.
+1. Let |name| be the string-concatenation of |accessor|, " " and `KeyToFunctionName`(|key|).
 1. Let |takesSelf| be **true** if |export|.Name matches *Member* with `scope` "method", and **false** otherwise.
 1. Let |func| be `create a JS function for a component function` given |instance|, |export|.Func, |name| and |takesSelf|.
 1. If |accessor| is "get":
@@ -1163,21 +1256,45 @@ To `create a component error` for an optional component value |e| and component 
 
 [ESM-integration](https://github.com/WebAssembly/esm-integration/tree/main/proposals/esm-integration) extends to components. The module loader branches on the `layer` field of the binary to decide whether the bytes decode as a module or a component, so a component can be loaded anywhere a module can be today.
 
-Each component import has a [module specifier](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-ModuleSpecifier) given by `JSName`(|decl|).
+Each top-level component import |decl| has a *specifier* given by |decl|'s [`external-id`](#external-ids) if it has one, or `JSName`(|decl|) otherwise.
+
+If the specifier starts with `wasm:js/global` and the `js/global` builtin is enabled (as is the default), the import is resolved by the `js/global` builtin by performing `look up an import path` given the component realm's `globalThis`, the `[[Path]]` of `parse an external-id` given the specifier, and |decl|. If the external-id parse returns **invalid**, a `WebAssembly.CompileError` is thrown when the module record is created.
+
+Otherwise, the specifier is a [module specifier](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-ModuleSpecifier) and is passed to the module loader unmodified. This allows for other kinds of module imports, such as URLs.
 
 Which binding of the resolved module the component receives depends on the import's type:
 
 | Import type | JS equivalent | Value |
 |---|---|---|
-| bare type, function, value | `import v from "JSName(decl)"` | the [default export](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-ImportedDefaultBinding) |
-| instance | `import { a, b } from "JSName(decl)"` | one [named import](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-NamedImports) per export of the instance type whose name is an `interfacename` or matches *Plain*, named `JSName` of that export |
-| core module, component | `import source M from "JSName(decl)"` | the [module source](https://github.com/tc39/proposal-source-phase-imports), as a `Module` or `Component` |
+| bare type, function, value | `import v from "specifier"` | the [default export](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-ImportedDefaultBinding) |
+| instance | `import { a, b } from "specifier"` | one [named import](https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#prod-NamedImports) per export of the instance type whose name is an `interfacename` or matches *Plain* (see below) |
+| core module, component | `import source M from "specifier"` | the [module source](https://github.com/tc39/proposal-source-phase-imports), as a `Module` or `Component` |
+
+For an instance import that is a module request, the named import for an item |item| is:
+1. If |item| has an `external-id`, the first element of the [[Path]] of `parse an external-id` given that id.
+1. Otherwise, `JSName`(|item|).
+
+BEGIN UNREVIEWED LLM
+
+If |item|'s `external-id` is invalid or absolute, or its first element is a Symbol (which cannot name a module binding), a `WebAssembly.CompileError` is thrown when the module record is created.
+
+The items of such an instance are then read by [`read the instance import`](#read-the-imports-object), with the module namespace object as |importValue|, exactly as they would be from any other instance in the JS-API. The remaining elements of an item's `external-id` path are looked up on the binding, and *Member* items are looked up on the resource's constructor or prototype. The named imports ensure that a missing binding is reported when the module graph is linked. An instance resolved by the `js/global` builtin is read from its value in the same way.
+
+END UNREVIEWED LLM
 
 Reading the imports snapshots the resolved values, and so components cannot participate in cycles: a binding that is still uninitialized when the component is evaluated throws a `ReferenceError`. This matches how core modules work today with ESM-integration.
 
 Each resolved value is handed to [`read an import`](#read-the-imports-object) and the resulting definitions are passed to [`instantiate a component`](#instantiation).
 
-A component's exports become the bindings of its module namespace object. There is one binding per `JSName`(|export|), holding what [`create the exports object`](#create-the-exports-object) puts under that name, and no `default` binding. Exports matching *Property* have no binding, since a binding cannot be an accessor.
+BEGIN UNREVIEWED LLM
+
+A component's exports become the bindings of its module namespace object. There is one binding per distinct `ExportKey`(|export|) among the top-level exports, holding what [`create the exports object`](#create-the-exports-object) puts under that key, and no `default` binding. When two exports have the same key, the binding holds the later one. Exports matching *Property* have no binding, since a binding cannot be an accessor.
+
+Module bindings must be named by Strings. If `ExportKey`(|export|) throws or returns a Symbol for any top-level export, a `WebAssembly.CompileError` is thrown when the module record is created. Exports nested within an exported instance are ordinary properties of its exports object and may be keyed by symbols.
+
+Unlike the JS-API, which validates each `external-id` as it is consulted during instantiation, ESM-integration needs the names of a component's module requests, named imports and exports when its module record is created, and so validates the corresponding ids at that point.
+
+END UNREVIEWED LLM
 
 ## Follow ups
 
@@ -1190,3 +1307,4 @@ A component's exports become the bindings of its module namespace object. There 
 1. How does a component feature test an import?
 1. How does a component pass one of its own functions to a JS callback, e.g. `add-event-listener`?
 1. Async function types, top-level await, and async start functions.
+1. TODO: Handling of external-id for constructors (mainly the ability to link to an external function using Construct behavior instead of Call behavior, e.g. with a `#new` annotation on the external-id)
