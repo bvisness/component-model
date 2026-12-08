@@ -4,9 +4,9 @@ The "web preview 2" of the component model requires additional conventions that 
 
 ## Callbacks
 
-Callbacks are required for ergonomic bindings to many web APIs, e.g. `addEventListener` or `requestAnimationFrame`. The component model today lacks a true callback type. This document describes a convention for implementing callbacks on top of existing component model features, which can be used for web bindings in the interim before callbacks are supported natively.
+Callbacks are required for ergonomic bindings to many web APIs, e.g. `addEventListener` or `requestAnimationFrame`. The component model today lacks a true callback type, so here we define a convention for implementing callbacks on top of existing component model features in the interim.
 
-In short, under this convention, callback functions are represented as resource types imported from the host. Constructing a callback actually constructs a corresponding exported resource type in the guest component, which has a `call` method. This allows callbacks to appear as parameters in imported functions, while allowing their implementation to be defined by the guest.
+In short, under this convention, callback functions are represented as resource types imported from the host. Constructing a callback actually constructs a corresponding *exported* resource type in the guest component, which has a `call` method. This allows callbacks to appear as parameters in imported functions, while allowing their implementation to be defined by the guest.
 
 This import-calls-an-export behavior is an example of ["donut wrapping"](Explainer.md#virtualization-and-donut-wrapping) and can be represented entirely under existing component model semantics.
 
