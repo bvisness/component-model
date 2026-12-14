@@ -250,7 +250,7 @@ Dispatch on `componentValType`:
 - `tuple<T0, T1, ...>` → as `list`, with element `i` converted as `T_i`.
 - `record { f: T, ... }` → `ToJSValueRecord`(|componentValue|, the fields).
 - `flags "L"+` → `ToJSValueFlags`(|componentValue|, the labels).
-- `enum "L"+` → String, the label verbatim.
+- `enum "L"+` → String, `CamelCase`(the label).
 - `option<T>` not nested within another `option` → **undefined** for `none`, else `ToJSValue`(the payload, T).
 - `variant`, and nested `option`, and `result` outside return position → `ToJSValueVariant`(|componentValue|). In return position a `result` is unwrapped instead, into a return value or a thrown `ComponentError` (see [Read the imports](#read-the-imports-object) and [Create the exports object](#create-the-exports-object)).
 - `union` → Given the |payload| of |componentValue|, `ToJSValue`(|payload|, type of |payload|).
@@ -297,7 +297,7 @@ The `scalar typed array class` is given by:
 `ToJSValueVariant(value)`:
 1. Let |case| be the current case of the variant |value|.
 1. Let |object| be `OrdinaryObjectCreate`(**null**).
-1. Perform `CreateDataPropertyOrThrow`(|object|, "kind", the label of |case|).
+1. Perform `CreateDataPropertyOrThrow`(|object|, "kind", `CamelCase`(the label of |case|)).
 1. If |case| has a payload of type |T|:
     1. Perform `CreateDataPropertyOrThrow`(|object|, "value", `ToJSValue`(the payload of |value|, |T|)).
 1. Return |object|.
@@ -336,7 +336,7 @@ Dispatch on `targetComponentType`:
 - `tuple<Types...>` → ? `ToComponentValueTuple`(|jsValue|, Types...)
 - `record { f: T, ... }` → ? `ToComponentValueRecord`(|jsValue|, the fields).
 - `flags "L"+` → ? `ToComponentValueFlags`(|jsValue|, the labels).
-- `enum` → ? `ToString`(|jsValue|) must be one of the labels, else throw a `TypeError`.
+- `enum` → ? `ToString`(|jsValue|) must equal `CamelCase`(L) for one of the labels L, else throw a `TypeError`.
 - `option<T>` not nested within another `option` → **null** and **undefined** both give `none`; anything else gives `some(ToComponentValue(jsValue, T))`.
 - `variant`, and nested `option`, and `result` outside return position → ? `ToComponentValueVariant`(|jsValue|, the cases). In return position a `result` is unwrapped instead: a JS return value becomes `result.ok`, and a thrown exception becomes `result.error` (see [Read the imports](#read-the-imports-object) and [Create the exports object](#create-the-exports-object)).
 - `union` → ? `ToComponentValueUnion`(|jsValue|, the cases)
@@ -446,7 +446,7 @@ An absent property is therefore **false**, matching a `boolean` dictionary membe
 1. If |jsValue| is not an Object:
     1. Throw a `TypeError`.
 1. Let |kind| be ? `ToString`(? `Get`(|jsValue|, "kind")).
-1. If there is no case of |cases| whose label `L` has `L` equal to |kind|:
+1. If there is no case of |cases| whose label `L` has `CamelCase`(L) equal to |kind|:
     1. Throw a `TypeError`.
 1. Let |case| be that case.
 1. If |case| has a payload type T:

@@ -136,10 +136,10 @@ The following table describes how a component value is converted into a JS value
 | `tuple<T, U>` | Array | `[T, U]` |
 | `record { field-name: T, ... }` | null-prototype object | `{ fieldName: T, ... }` |
 | `flags "flag-a" "flag-b"` | null-prototype object of Booleans | `{ flagA: boolean, flagB: boolean }` |
-| `enum "case-a" "case-b"` | String, the case label verbatim | `"case-a" \| "case-b"` |
+| `enum "case-foo" "case-bar"` | String, the camel-cased case label | `"caseFoo" \| "caseBar"` |
 | `option<T>` (if not nested inside another `option`) | `undefined`, or the payload | `T \| undefined` |
 | `result<T, E>` (if in return position of function) | if `E` { thrown as a `WebAssembly.ComponentError` } else { `T` } | `T` |
-| `variant`, `option<T>`, `result<T, E>` | null-prototype object with discriminating `kind` field and optional `value` field | `{ kind: "a-b" } \| { kind: "c-d", value: T }` |
+| `variant`, `option<T>`, `result<T, E>` | null-prototype object with discriminating `kind` field and optional `value` field | `{ kind: "foo" } \| { kind: "bar", value: T }` |
 | `map<K, V>` | `Map` | `Map<K, V>` |
 | `own<R>`, `borrow<R>` | the original JS value for an imported resource type, an instance of its class for an exported one | `R` |
 | `future<T>`, `stream<T>`, `error-context` | *not yet specified* | *not yet specified* |
